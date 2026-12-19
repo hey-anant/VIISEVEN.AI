@@ -1,7 +1,7 @@
 import React, { useState, useContext } from 'react'
 import { Button } from '../ui/button'
 import { UserDetailContext } from '@/context/UserDetailContext'
-import { useSidebar } from '../ui/sidebar'
+import { SidebarTrigger, useSidebar } from '../ui/sidebar'
 import { usePathname } from 'next/navigation'
 import { ActionContext } from '@/context/ActionContext'
 import { LucideDownload, Rocket, UserCircle, Github } from 'lucide-react'
@@ -27,7 +27,13 @@ const Header = () => {
 
   return (
     <header className="px-6 py-4 flex justify-between items-center bg-background/80 backdrop-blur-md border-b border-border/40 sticky top-0 z-40">
-      <Logo />
+      <div className="flex items-center gap-2">
+        <SidebarTrigger
+          className="text-muted-foreground hover:text-foreground cursor-pointer"
+          title="Toggle Sidebar"
+        />
+        <Logo />
+      </div>
       {!userDetail?.name ? (
         <div className="flex items-center gap-4">
           <button

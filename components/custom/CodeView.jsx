@@ -253,57 +253,59 @@ const CodeView = ({ showChat = true, onToggleChat }) => {
       </div>
 
       {/* Sandpack Provider & Layout */}
-      {!mounted ? (
-        <div className="h-[78vh] flex items-center justify-center text-muted-foreground text-sm">
-          Loading editor...
-        </div>
-      ) : (
-        <SandpackProvider
-          key={`${reloadKey}_${sandpackTheme}`}
-          files={sanitizedFiles}
-          template="react"
-          theme={sandpackTheme}
-          customSetup={{
-            dependencies: {
-              ...Lookup.DEPENDANCY,
-            },
-          }}
-          options={{
-            activeFile: "/App.js",
-            visibleFiles: ["/App.js", "/styles.css"],
-            externalResources: ["https://cdn.tailwindcss.com"],
-          }}
-        >
-          <SandpackLayout className="!border-none !rounded-none">
-            {activeTab === "code" ? (
-              <>
-                <SandpackFileExplorer style={{ height: "78vh" }} />
-                <SandpackCodeEditor
-                  style={{ height: "78vh" }}
-                  showLineNumbers={true}
-                  showInlineErrors={true}
-                  wrapContent={true}
-                />
-              </>
-            ) : (
-              <SandPackPreviewClient />
-            )}
-          </SandpackLayout>
-        </SandpackProvider>
-      )}
+      <div className="relative">
+        {!mounted ? (
+          <div className="h-[78vh] flex items-center justify-center text-muted-foreground text-sm">
+            Loading editor...
+          </div>
+        ) : (
+          <SandpackProvider
+            key={`${reloadKey}_${sandpackTheme}`}
+            files={sanitizedFiles}
+            template="react"
+            theme={sandpackTheme}
+            customSetup={{
+              dependencies: {
+                ...Lookup.DEPENDANCY,
+              },
+            }}
+            options={{
+              activeFile: "/App.js",
+              visibleFiles: ["/App.js", "/styles.css"],
+              externalResources: ["https://cdn.tailwindcss.com"],
+            }}
+          >
+            <SandpackLayout className="!border-none !rounded-none">
+              {activeTab === "code" ? (
+                <>
+                  <SandpackFileExplorer style={{ height: "78vh" }} />
+                  <SandpackCodeEditor
+                    style={{ height: "78vh" }}
+                    showLineNumbers={true}
+                    showInlineErrors={true}
+                    wrapContent={true}
+                  />
+                </>
+              ) : (
+                <SandPackPreviewClient />
+              )}
+            </SandpackLayout>
+          </SandpackProvider>
+        )}
 
-      {/* Loading Overlay */}
-      {loading && (
-        <div className="absolute inset-0 bg-background/80 backdrop-blur-sm z-50 flex flex-col items-center justify-center gap-3">
-          <Loader2Icon className="animate-spin h-10 w-10 text-blue-500" />
-          <h2 className="text-foreground font-medium text-base">
-            Generating and compiling your application...
-          </h2>
-          <p className="text-muted-foreground text-xs">
-            Writing React components, styling with Tailwind CSS, and mounting Sandpack runtime.
-          </p>
-        </div>
-      )}
+        {/* Loading Overlay */}
+        {loading && (
+          <div className="absolute inset-0 bg-background/80 backdrop-blur-sm z-50 flex flex-col items-center justify-center gap-3">
+            <Loader2Icon className="animate-spin h-10 w-10 text-blue-500" />
+            <h2 className="text-foreground font-medium text-base">
+              Generating and compiling your application...
+            </h2>
+            <p className="text-muted-foreground text-xs">
+              Writing React components, styling with Tailwind CSS, and mounting Sandpack runtime.
+            </p>
+          </div>
+        )}
+      </div>
     </div>
   );
 };
