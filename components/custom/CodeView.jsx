@@ -13,7 +13,7 @@ import Prompt from "@/data/Prompt";
 import { useConvex, useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { useParams } from "next/navigation";
-import { Loader2Icon, Play, Code as CodeIcon, Eye } from "lucide-react";
+import { Loader2Icon, Play, Code as CodeIcon, Eye, PanelLeftOpen } from "lucide-react";
 import { countToken } from "./ChatView";
 import { UserDetailContext } from "@/context/UserDetailContext";
 import SandPackPreviewClient from "./SandPackPreviewClient";
@@ -60,7 +60,7 @@ function sanitizeSandpackFiles(rawFiles) {
   return clean;
 }
 
-const CodeView = () => {
+const CodeView = ({ showChat = true, onToggleChat }) => {
   const { userDetail, setUserDetail } = useContext(UserDetailContext);
   const [activeTab, setActiveTab] = useState("preview");
   const { id } = useParams();
@@ -199,8 +199,21 @@ const CodeView = () => {
     <div className="relative border border-border rounded-xl overflow-hidden bg-background shadow-xl">
       {/* Top Header Bar */}
       <div className="bg-card px-4 py-2.5 border-b border-border flex items-center justify-between flex-wrap gap-2">
-        {/* Tab Switcher */}
-        <div className="flex items-center bg-muted p-1 rounded-xl border border-border">
+        <div className="flex items-center gap-2">
+          {!showChat && onToggleChat && (
+            <button
+              type="button"
+              onClick={onToggleChat}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border bg-background hover:bg-accent text-foreground text-xs sm:text-sm font-medium transition-colors cursor-pointer"
+              title="Show Chat Section"
+              aria-label="Show Chat Section"
+            >
+              <PanelLeftOpen size={15} />
+              <span>Show Chat</span>
+            </button>
+          )}
+          {/* Tab Switcher */}
+          <div className="flex items-center bg-muted p-1 rounded-xl border border-border">
           <button
             onClick={() => setActiveTab("code")}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-all cursor-pointer ${
@@ -223,6 +236,7 @@ const CodeView = () => {
             <Eye size={14} />
             Preview
           </button>
+        </div>
         </div>
 
         {/* Action Controls */}

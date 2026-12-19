@@ -7,7 +7,7 @@ import { MessageContext } from "@/context/MessageContext";
 import { UserDetailContext } from "@/context/UserDetailContext";
 import Image from "next/image";
 import Lookup from "@/data/Lookup";
-import { ArrowRight, Loader2Icon } from "lucide-react";
+import { ArrowRight, Loader2Icon, Menu, PanelLeftClose } from "lucide-react";
 import axios from "axios";
 import ReactMarkdown from "react-markdown";
 import Prompt from "@/data/Prompt";
@@ -21,7 +21,7 @@ export const countToken = (inputText) => {
     .filter((word) => word).length;
 };
 
-const ChatView = () => {
+const ChatView = ({ onHideChat }) => {
   const { id } = useParams();
   const convex = useConvex();
   const { messages, setMessages } = useContext(MessageContext);
@@ -29,7 +29,8 @@ const ChatView = () => {
   const { userDetail, setUserDetail } = useContext(UserDetailContext);
   const [userInput, setUserInput] = useState("");
   const UpdateMessages = useMutation(api.workspace.UpdateMessages);
-  const { toggleSidebar } = useSidebar();
+  const { toggleSidebar, open, openMobile, isMobile } = useSidebar();
+  const isSidebarOpen = isMobile ? openMobile : open;
 
   useEffect(() => {
     id && GetWorkspaceData();
@@ -108,47 +109,80 @@ const ChatView = () => {
     setUserInput("");
   };
 
-  if (!messages) {
-    return (
-      <div className="flex items-center justify-center h-[85vh] text-muted-foreground">
-        Loading...
-      </div>
-    );
-  }
-
   return (
-    <div className="flex flex-col gap-5 items-center justify-center relative h-[85vh] p-5">
-      <div className="flex-1 overflow-y-scroll scrollbar-hide w-full mb-5 space-y-3">
-        {Array.isArray(messages) &&
-          messages?.map((msg, index) => (
-            <div
-              key={index}
-              className={`p-3.5 flex gap-3 items-start leading-relaxed rounded-xl border border-border bg-card text-card-foreground shadow-sm`}
+    <div className="flex flex-col relative h-[85vh] border border-border rounded-xl overflow-hidden bg-background shadow-xl">
+      {/* Chat Header with Sidebar & Hide Chat Toggles */}
+      <div className="bg-card px-3.5 py-2.5 border-b border-border flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            className="p-1.5 rounded-lg border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+            title={isSidebarOpen ? "Close History Sidebar (Ctrl+B)" : "Open History Sidebar (Ctrl+B)"}
+            aria-label="Toggle History Sidebar"
+          >
+            <Menu size={16} />
+          </button>
+          <span className="text-sm font-semibold text-foreground">Chat</span>
+        </div>
+        <div className="flex items-center gap-2">
+          {Array.isArray(messages) && (
+            <span className="text-[11px] text-muted-foreground">
+              {messages.length} {messages.length === 1 ? "message" : "messages"}
+            </span>
+          )}
+          {onHideChat && (
+            <button
+              type="button"
+              onClick={onHideChat}
+              className="p-1.5 rounded-lg border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+              title="Hide Chat Section"
+              aria-label="Hide Chat Section"
             >
-              {msg?.role == "user" && userDetail?.picture && (
-                <Image
-                  src={userDetail.picture}
-                  alt="userImage"
-                  width={32}
-                  height={32}
-                  className="rounded-full shrink-0 ring-1 ring-border"
-                />
-              )}
-              <div className="flex flex-col text-sm prose dark:prose-invert max-w-none text-foreground">
-                <ReactMarkdown>{msg.content}</ReactMarkdown>
-              </div>
-            </div>
-          ))}
-        {loading && (
-          <div className="p-3.5 flex gap-2 items-center rounded-xl border border-border bg-card text-muted-foreground shadow-sm">
-            <Loader2Icon className="animate-spin h-4 w-4" />
-            <h2 className="text-sm">Generating Response...</h2>
-          </div>
-        )}
+              <PanelLeftClose size={16} />
+            </button>
+          )}
+        </div>
       </div>
+
+      {/* Messages Area */}
+      {!messages ? (
+        <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">
+          Loading...
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-scroll scrollbar-hide w-full p-3.5 space-y-3">
+          {Array.isArray(messages) &&
+            messages?.map((msg, index) => (
+              <div
+                key={index}
+                className="p-3.5 flex gap-3 items-start leading-relaxed rounded-xl border border-border bg-card text-card-foreground shadow-sm"
+              >
+                {msg?.role == "user" && userDetail?.picture && (
+                  <Image
+                    src={userDetail.picture}
+                    alt="userImage"
+                    width={32}
+                    height={32}
+                    className="rounded-full shrink-0 ring-1 ring-border"
+                  />
+                )}
+                <div className="flex flex-col text-sm prose dark:prose-invert max-w-none text-foreground">
+                  <ReactMarkdown>{msg.content}</ReactMarkdown>
+                </div>
+              </div>
+            ))}
+          {loading && (
+            <div className="p-3.5 flex gap-2 items-center rounded-xl border border-border bg-card text-muted-foreground shadow-sm">
+              <Loader2Icon className="animate-spin h-4 w-4" />
+              <h2 className="text-sm">Generating Response...</h2>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Input section */}
-      <div className="flex gap-2 items-end w-full">
+      <div className="flex gap-2 items-end w-full p-3 pt-2 border-t border-border/60 bg-background shrink-0">
         {userDetail?.picture && (
           <Image
             src={userDetail.picture}
@@ -157,6 +191,7 @@ const ChatView = () => {
             width={32}
             className="rounded-full cursor-pointer ring-1 ring-border shrink-0 mb-2"
             onClick={toggleSidebar}
+            title="Toggle Sidebar"
           />
         )}
         <div className="p-3 border border-border bg-card rounded-xl w-full flex flex-col justify-between focus-within:border-primary/50 transition-colors shadow-sm">
@@ -167,7 +202,7 @@ const ChatView = () => {
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                if (userInput.trim()) {
+                if (userInput.trim() && messages && !loading) {
                   onGenerate(userInput);
                 }
               }
@@ -179,8 +214,8 @@ const ChatView = () => {
               Press Enter to send
             </span>
             <button
-              onClick={() => userInput.trim() && onGenerate(userInput)}
-              disabled={!userInput.trim() || loading}
+              onClick={() => userInput.trim() && messages && onGenerate(userInput)}
+              disabled={!userInput.trim() || loading || !messages}
               className={`p-2 rounded-lg flex items-center justify-center transition-all cursor-pointer ${
                 userInput.trim()
                   ? "bg-blue-600 hover:bg-blue-500 text-white shadow-sm"
