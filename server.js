@@ -1,133 +1,13 @@
 import express from "express";
 import cors from "cors";
 import { chatSession, GenAiCode } from "./configs/AiModel.js";
+import { normalizeFiles, parseGenerativeAiJson } from "./lib/aiCodeParser.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
 app.use(cors());
 app.use(express.json({ limit: "10mb" }));
-
-// ─── JSON Parser (resilient against AI-generated malformed JSON) ───
-function parseGenerativeAiJson(rawText) {
-    let cleaned = rawText.trim();
-    if (cleaned.startsWith("```json")) {
-        cleaned = cleaned.replace(/^```json\s*/, "").replace(/\s*```$/, "");
-    } else if (cleaned.startsWith("```")) {
-        cleaned = cleaned.replace(/^```\s*/, "").replace(/\s*```$/, "");
-    }
-    cleaned = cleaned.trim();
-
-    // Attempt 1: Direct parse
-    try {
-        return JSON.parse(cleaned);
-    } catch (_) {}
-
-    // Attempt 2: Extract JSON bounded by outermost { }
-    try {
-        const firstBrace = cleaned.indexOf('{');
-        const lastBrace = cleaned.lastIndexOf('}');
-        if (firstBrace !== -1 && lastBrace > firstBrace) {
-            return JSON.parse(cleaned.substring(firstBrace, lastBrace + 1));
-        }
-    } catch (_) {}
-
-    // Attempt 3: Repair unescaped control chars
-    try {
-        const repaired = cleaned
-            .replace(/\\(?!["\\/bfnrtu]|u[0-9a-fA-F]{4})/g, "\\\\")
-            .replace(/[\x00-\x1F]/g, (ch) => {
-                if (ch === '\n') return '\\n';
-                if (ch === '\r') return '\\r';
-                if (ch === '\t') return '\\t';
-                return '';
-            });
-        return JSON.parse(repaired);
-    } catch (_) {}
-
-    // Attempt 4: Close unclosed braces/brackets
-    try {
-        let truncated = cleaned;
-        const quoteCount = (truncated.match(/(?<!\\)"/g) || []).length;
-        if (quoteCount % 2 !== 0) truncated += '"';
-
-        let braces = 0, brackets = 0, inString = false;
-        for (let i = 0; i < truncated.length; i++) {
-            const ch = truncated[i];
-            if (ch === '"' && (i === 0 || truncated[i - 1] !== '\\')) inString = !inString;
-            if (!inString) {
-                if (ch === '{') braces++;
-                else if (ch === '}') braces--;
-                else if (ch === '[') brackets++;
-                else if (ch === ']') brackets--;
-            }
-        }
-        for (let i = 0; i < brackets; i++) truncated += ']';
-        for (let i = 0; i < braces; i++) truncated += '}';
-        return JSON.parse(truncated);
-    } catch (_) {}
-
-    throw new Error("Failed to parse AI response as valid JSON.");
-}
-
-// ─── Normalize file structure for Sandpack ───
-function normalizeFiles(files) {
-    if (!files || typeof files !== "object") return {};
-    const normalized = {};
-
-    for (const [rawPath, value] of Object.entries(files)) {
-        if (!rawPath || typeof rawPath !== "string") continue;
-        let path = rawPath.trim();
-        if (!path || path === "null" || path === "undefined") continue;
-
-        if (!path.startsWith("/")) path = "/" + path;
-        if (path.startsWith("/src/")) path = "/" + path.slice(5);
-
-        let code = "";
-        if (typeof value === "string") {
-            code = value;
-        } else if (value && typeof value === "object" && typeof value.code === "string") {
-            code = value.code;
-        } else {
-            code = String(value || "");
-        }
-
-        normalized[path] = { code };
-    }
-
-    // Alias App.jsx / App.tsx → App.js
-    if (!normalized["/App.js"]) {
-        if (normalized["/App.jsx"]) normalized["/App.js"] = { code: normalized["/App.jsx"].code };
-        else if (normalized["/App.tsx"]) normalized["/App.js"] = { code: normalized["/App.tsx"].code };
-    }
-
-    // Ensure /styles.css exists
-    if (!normalized["/styles.css"]) {
-        if (normalized["/index.css"]) normalized["/styles.css"] = { code: normalized["/index.css"].code };
-        else if (normalized["/App.css"]) normalized["/styles.css"] = { code: normalized["/App.css"].code };
-        else {
-            normalized["/styles.css"] = {
-                code: `@tailwind base;\n@tailwind components;\n@tailwind utilities;\n\n* { box-sizing: border-box; }\nbody { margin: 0; padding: 0; }`
-            };
-        }
-    }
-
-    // Ensure /index.js exists
-    if (!normalized["/index.js"]) {
-        normalized["/index.js"] = {
-            code: `import React, { StrictMode } from "react";\nimport { createRoot } from "react-dom/client";\nimport "./styles.css";\nimport App from "./App";\n\nconst root = createRoot(document.getElementById("root"));\nroot.render(\n  <StrictMode>\n    <App />\n  </StrictMode>\n);`
-        };
-    }
-
-    // Ensure /public/index.html exists
-    if (!normalized["/public/index.html"]) {
-        normalized["/public/index.html"] = {
-            code: `<!DOCTYPE html>\n<html lang="en">\n  <head>\n    <meta charset="UTF-8">\n    <meta name="viewport" content="width=device-width, initial-scale=1.0">\n    <title>VIISEVEN Preview</title>\n    <script src="https://cdn.tailwindcss.com"></script>\n  </head>\n  <body class="bg-gray-950 text-white antialiased min-h-screen">\n    <div id="root"></div>\n  </body>\n</html>`
-        };
-    }
-
-    return normalized;
-}
 
 // ─── Health Check ───
 app.get("/health", (req, res) => {
@@ -167,8 +47,8 @@ app.post("/api/gen-ai-code", async (req, res) => {
         console.log("[gen-ai-code] Raw response length:", resp?.length);
         const parsed = parseGenerativeAiJson(resp);
 
-        if (parsed.files) {
-            parsed.files = normalizeFiles(parsed.files);
+        if (parsed.files || parsed.generatedFiles) {
+            parsed.files = normalizeFiles(parsed.files, parsed.generatedFiles);
         }
 
         console.log("[gen-ai-code] Files generated:", Object.keys(parsed.files || {}));

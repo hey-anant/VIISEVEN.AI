@@ -1,7 +1,7 @@
 /**
  * AI Model Configuration — Hybrid (Google Gemini + OpenRouter Fallback)
  *
- * Strategy: Try Gemini free tier first, fall back to OpenRouter.
+ * Strategy: Try Gemini models first, fall back to OpenRouter free routing.
  * Return shape: { response: { text: () => string } }
  */
 
@@ -11,7 +11,7 @@ const GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Call Google Gemini API directly (free tier)
+ * Call Google Gemini API directly
  */
 async function callGeminiDirect(message, modelName, jsonMode = false) {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -19,15 +19,25 @@ async function callGeminiDirect(message, modelName, jsonMode = false) {
 
   const url = `${GEMINI_API_URL}/${modelName}:generateContent?key=${apiKey}`;
 
+  const generationConfig = {
+    temperature: 0.7,
+    topP: 0.95,
+    topK: 40,
+    maxOutputTokens: jsonMode ? 65536 : 8192,
+  };
+
+  if (jsonMode && !modelName.includes("gemma")) {
+    generationConfig.responseMimeType = "application/json";
+  }
+
+  // Disable thinking overhead for Gemini 2.5 JSON codegen so output stays fast & complete
+  if (jsonMode && modelName.includes("2.5")) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
+
   const body = {
     contents: [{ parts: [{ text: message }] }],
-    generationConfig: {
-      temperature: 0.7,
-      topP: 0.95,
-      topK: 40,
-      maxOutputTokens: jsonMode ? 16384 : 4096,
-      responseMimeType: jsonMode ? "application/json" : "text/plain",
-    },
+    generationConfig,
   };
 
   const controller = new AbortController();
@@ -51,9 +61,19 @@ async function callGeminiDirect(message, modelName, jsonMode = false) {
     }
 
     const data = await res.json();
-    const content = data.candidates?.[0]?.content?.parts?.[0]?.text;
+    const candidate = data.candidates?.[0];
+    const parts = candidate?.content?.parts || [];
+    const content = parts
+      .filter((p) => !p.thought && typeof p.text === "string")
+      .map((p) => p.text)
+      .join("");
+
     if (!content) {
-      throw new Error("Empty response from Gemini");
+      throw new Error(`Empty response from Gemini (${candidate?.finishReason || "unknown"})`);
+    }
+
+    if (candidate?.finishReason === "MAX_TOKENS") {
+      console.warn(`[AiModel] ${modelName} reached MAX_TOKENS (${content.length} chars)`);
     }
 
     return content;
@@ -83,7 +103,8 @@ async function callOpenRouter(message, modelName, jsonMode = false) {
   if (jsonMode) {
     body.messages.unshift({
       role: "system",
-      content: "You must respond with valid JSON only. Do NOT include markdown code fences (```json or ```). Output ONLY raw JSON.",
+      content:
+        "You must respond with valid JSON only. Do NOT include markdown code fences (```json or ```) or any extra text. Output ONLY raw JSON.",
     });
   }
 
@@ -129,12 +150,13 @@ async function callOpenRouter(message, modelName, jsonMode = false) {
   }
 }
 
-// Cascading fallback: Gemini free tier → OpenRouter
+// Free-tier only models: Gemini Free Tier → OpenRouter :free models
 const STRATEGIES = [
-  { provider: "gemini", model: "gemini-2.0-flash" },
   { provider: "gemini", model: "gemini-2.5-flash" },
-  { provider: "openrouter", model: "google/gemini-2.0-flash-exp:free" },
-  { provider: "openrouter", model: "meta-llama/llama-3.1-8b-instruct:free" },
+  { provider: "gemini", model: "gemma-4-31b-it" },
+  { provider: "openrouter", model: "openrouter/free" },
+  { provider: "openrouter", model: "z-ai/glm-5.3:free" },
+  { provider: "openrouter", model: "nvidia/nemotron-3.5-lightning:free" },
 ];
 
 /**
@@ -150,7 +172,7 @@ async function sendWithRetry(message, jsonMode = false) {
 
       if (provider === "gemini") {
         text = await callGeminiDirect(message, model, jsonMode);
-        if (text === null) continue; // API key missing, skip
+        if (text === null) continue;
       } else {
         text = await callOpenRouter(message, model, jsonMode);
       }
@@ -163,23 +185,20 @@ async function sendWithRetry(message, jsonMode = false) {
       };
     } catch (err) {
       lastError = err;
-      console.warn(`[AiModel] ❌ ${provider}/${model} failed: ${err.message?.substring(0, 120)}`);
+      console.warn(`[AiModel] ❌ ${provider}/${model} failed: ${err.message?.substring(0, 140)}`);
 
-      const isRetryable =
+      const isRateLimited =
         err.status === 429 ||
         err.status === 503 ||
-        err.status === 402 ||
-        err.status === 400 ||
         (err.message &&
           (err.message.includes("429") ||
             err.message.includes("rate") ||
             err.message.includes("quota") ||
-            err.message.includes("RESOURCE_EXHAUSTED") ||
-            err.message.includes("API_KEY_INVALID")));
+            err.message.includes("RESOURCE_EXHAUSTED")));
 
-      if (isRetryable) {
+      if (isRateLimited) {
         const delayMs = Math.min(1500 * Math.pow(2, i), 8000);
-        console.warn(`[AiModel] ⏳ Retryable error, waiting ${delayMs/1000}s before next strategy...`);
+        console.warn(`[AiModel] ⏳ Rate limited, waiting ${delayMs / 1000}s before fallback...`);
         await sleep(delayMs);
       }
       continue;
