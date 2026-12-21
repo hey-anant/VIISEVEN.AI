@@ -1,7 +1,7 @@
 "use client";
 import { useConvex, useMutation } from "convex/react";
 import { useParams } from "next/navigation";
-import React, { useEffect, useContext, useState } from "react";
+import React, { useEffect, useContext, useState, useRef } from "react";
 import { api } from "@/convex/_generated/api";
 import { MessageContext } from "@/context/MessageContext";
 import { UserDetailContext } from "@/context/UserDetailContext";
@@ -14,47 +14,133 @@ import Prompt from "@/data/Prompt";
 import { useSidebar } from "../ui/sidebar";
 import { toast } from "sonner";
 
-export const countToken = (inputText) => {
-  return inputText
-    .trim()
-    .split(/\s+/)
-    .filter((word) => word).length;
-};
-
 const ChatView = ({ onHideChat }) => {
   const { id } = useParams();
   const convex = useConvex();
-  const { messages, setMessages } = useContext(MessageContext);
+  const {
+    messages,
+    setMessages,
+    messagesWorkspaceId,
+    setMessagesWorkspaceId,
+  } = useContext(MessageContext);
   const [loading, setLoading] = useState(false);
   const { userDetail, setUserDetail } = useContext(UserDetailContext);
   const [userInput, setUserInput] = useState("");
   const UpdateMessages = useMutation(api.workspace.UpdateMessages);
   const { toggleSidebar, open, openMobile, isMobile } = useSidebar();
   const isSidebarOpen = isMobile ? openMobile : open;
+  const lastRequestedKeyRef = useRef("");
+  const messagesRef = useRef(messages);
+  const messagesWorkspaceRef = useRef(messagesWorkspaceId);
+  const workspaceGenerationRef = useRef(0);
+  const workspaceIdRef = useRef(id);
+  const componentMountedRef = useRef(false);
+  workspaceIdRef.current = id;
+  const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
+  const [workspaceLoadError, setWorkspaceLoadError] = useState(false);
+
+  const isCurrentWorkspace = (workspaceId, generation) =>
+    componentMountedRef.current &&
+    workspaceIdRef.current === workspaceId &&
+    workspaceGenerationRef.current === generation;
 
   useEffect(() => {
-    id && GetWorkspaceData();
+    componentMountedRef.current = true;
+    return () => {
+      componentMountedRef.current = false;
+      workspaceGenerationRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  useEffect(() => {
+    const workspaceId = id;
+    const generation = ++workspaceGenerationRef.current;
+    const retainLocalMessages =
+      workspaceId !== undefined &&
+      messagesWorkspaceId === workspaceId &&
+      Array.isArray(messages) &&
+      messages.length > 0;
+    lastRequestedKeyRef.current = "";
+    setWorkspaceLoadError(false);
+    if (retainLocalMessages) {
+      messagesWorkspaceRef.current = workspaceId;
+      messagesRef.current = messages;
+      setWorkspaceLoaded(true);
+    } else {
+      messagesWorkspaceRef.current = null;
+      messagesRef.current = [];
+      setWorkspaceLoaded(false);
+      setMessagesWorkspaceId(null);
+      setMessages([]);
+    }
+    setLoading(false);
+
+    if (workspaceId) {
+      GetWorkspaceData(workspaceId, generation, retainLocalMessages);
+    }
+
+    return () => {
+      if (workspaceGenerationRef.current === generation) {
+        workspaceGenerationRef.current += 1;
+      }
+    };
   }, [id]);
 
-  const GetWorkspaceData = async () => {
+  const GetWorkspaceData = async (workspaceId, generation, retainLocalMessages) => {
     try {
       const result = await convex.query(api.workspace.GetWorkspace, {
-        workspaceId: id,
+        workspaceId,
       });
-      setMessages(result?.messages || []);
+      if (!isCurrentWorkspace(workspaceId, generation)) return;
+
+      const dbMessages = Array.isArray(result?.messages) ? result.messages : [];
+      const localMessages = messagesRef.current;
+      const nextMessages =
+        retainLocalMessages &&
+        messagesWorkspaceRef.current === workspaceId &&
+        localMessages.length >= dbMessages.length
+          ? localMessages
+          : dbMessages;
+      messagesWorkspaceRef.current = workspaceId;
+      messagesRef.current = nextMessages;
+      setMessagesWorkspaceId(workspaceId);
+      setMessages(nextMessages);
+      setWorkspaceLoadError(false);
+      setWorkspaceLoaded(true);
     } catch (error) {
+      if (!isCurrentWorkspace(workspaceId, generation)) return;
       console.error("Error fetching workspace data:", error);
-      setMessages([]);
+      if (retainLocalMessages && messagesWorkspaceRef.current === workspaceId) {
+        setWorkspaceLoaded(true);
+      } else {
+        setWorkspaceLoadError(true);
+      }
     }
   };
 
-  const GenAiResponse = async () => {
+  const retryWorkspaceLoad = () => {
+    const workspaceId = id;
+    if (!workspaceId) return;
+
+    const generation = ++workspaceGenerationRef.current;
+    setWorkspaceLoadError(false);
+    setWorkspaceLoaded(false);
+    GetWorkspaceData(workspaceId, generation, false);
+  };
+
+  const GenAiResponse = async (requestMessages, workspaceId, generation) => {
     setLoading(true);
     try {
-      const PROMPT = JSON.stringify(messages) + Prompt.CHAT_PROMPT;
+      const PROMPT = JSON.stringify(requestMessages) + Prompt.CHAT_PROMPT;
       const SERVER_URL = process.env.NEXT_PUBLIC_SERVER_URL || "";
       const result = await axios.post(`${SERVER_URL}/api/ai-chat`, { prompt: PROMPT });
-      
+
+      if (!isCurrentWorkspace(workspaceId, generation)) return;
+
       if (result.data.error) {
         console.error("AI API Error:", result.data.error);
         if (result.data.error.includes("429") || result.data.error.includes("quota")) {
@@ -62,7 +148,6 @@ const ChatView = ({ onHideChat }) => {
         } else {
           toast.error("AI Error: " + result.data.error);
         }
-        setLoading(false);
         return;
       }
 
@@ -71,43 +156,61 @@ const ChatView = ({ onHideChat }) => {
         content: result.data.result,
       };
 
-      const updatedMessages = [...messages, aiResp];
+      if (messagesWorkspaceRef.current !== workspaceId) return;
+      const baseMessages = messagesRef.current;
+      const updatedMessages = [...baseMessages, aiResp];
+      messagesRef.current = updatedMessages;
       setMessages(updatedMessages);
 
+      if (!isCurrentWorkspace(workspaceId, generation)) return;
       await UpdateMessages({
         messages: updatedMessages,
-        workspaceId: id,
+        workspaceId,
       });
     } catch (error) {
+      if (!isCurrentWorkspace(workspaceId, generation)) return;
       console.error("Error in GenAiResponse:", error);
       toast.error("Failed to generate AI response. Please check your API key.");
+    } finally {
+      if (isCurrentWorkspace(workspaceId, generation)) {
+        setLoading(false);
+      }
     }
-    setLoading(false);
   };
 
   useEffect(() => {
-    if (messages?.length > 0) {
-      const role = messages[messages?.length - 1]?.role;
-      if (role == "user") {
-        GenAiResponse();
+    if (workspaceLoaded && messagesWorkspaceRef.current === id && messages?.length > 0) {
+      const lastMsg = messages[messages.length - 1];
+      if (lastMsg?.role === "user") {
+        const key = `${id}:${messages.length}:${lastMsg.content}`;
+        if (lastRequestedKeyRef.current === key) return;
+        lastRequestedKeyRef.current = key;
+        GenAiResponse(messages, id, workspaceGenerationRef.current);
       }
     }
-  }, [messages]);
+  }, [messages, id, workspaceLoaded]);
 
   const onGenerate = (input) => {
     if (userDetail?.token < 10) {
       toast("You don't have enough tokens!");
       return;
     }
-    setMessages((prev) => [
-      ...prev,
+    if (!workspaceLoaded || messagesWorkspaceRef.current !== id) return;
+
+    const updatedMessages = [
+      ...messagesRef.current,
       {
         role: "user",
         content: input,
       },
-    ]);
+    ];
+    messagesRef.current = updatedMessages;
+    setMessagesWorkspaceId(id);
+    setMessages(updatedMessages);
     setUserInput("");
   };
+
+  const workspaceReady = workspaceLoaded && messagesWorkspaceRef.current === id;
 
   return (
     <div className="flex flex-col relative h-[85vh] border border-border rounded-xl overflow-hidden bg-background shadow-xl">
@@ -146,7 +249,18 @@ const ChatView = ({ onHideChat }) => {
       </div>
 
       {/* Messages Area */}
-      {!messages ? (
+      {workspaceLoadError ? (
+        <div className="flex-1 flex flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+          <p>Could not load this workspace chat history.</p>
+          <button
+            type="button"
+            onClick={retryWorkspaceLoad}
+            className="rounded-lg border border-border bg-background px-3 py-1.5 text-foreground hover:bg-accent"
+          >
+            Retry
+          </button>
+        </div>
+      ) : !workspaceLoaded ? (
         <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">
           Loading...
         </div>
@@ -202,7 +316,7 @@ const ChatView = ({ onHideChat }) => {
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                if (userInput.trim() && messages && !loading) {
+                if (userInput.trim() && workspaceReady && messages && !loading) {
                   onGenerate(userInput);
                 }
               }
@@ -214,8 +328,8 @@ const ChatView = ({ onHideChat }) => {
               Press Enter to send
             </span>
             <button
-              onClick={() => userInput.trim() && messages && onGenerate(userInput)}
-              disabled={!userInput.trim() || loading || !messages}
+              onClick={() => userInput.trim() && workspaceReady && onGenerate(userInput)}
+              disabled={!userInput.trim() || loading || !workspaceReady}
               className={`p-2 rounded-lg flex items-center justify-center transition-all cursor-pointer ${
                 userInput.trim()
                   ? "bg-blue-600 hover:bg-blue-500 text-white shadow-sm"

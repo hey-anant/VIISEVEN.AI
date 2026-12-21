@@ -14,9 +14,11 @@ import { usePathname, useRouter } from "next/navigation";
 import { useConvex, useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import uuid4 from "uuid4";
+import { getStoredUser, saveStoredUser } from "@/lib/userStorage";
 
 function Provider({ children }) {
   const [messages, setMessages] = useState();
+  const [messagesWorkspaceId, setMessagesWorkspaceId] = useState(null);
   const [userDetail, setUserDetail] = useState();
   const [action, setAction] = useState();
   const router = useRouter();
@@ -27,23 +29,16 @@ function Provider({ children }) {
 
   // Load user from localStorage on mount
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const storedUser = localStorage.getItem("user");
-      if (storedUser) {
-        try {
-          setUserDetail(JSON.parse(storedUser));
-        } catch (error) {
-          console.error("Error parsing stored user:", error);
-          localStorage.removeItem("user");
-        }
-      }
+    const storedUser = getStoredUser();
+    if (storedUser) {
+      setUserDetail(storedUser);
     }
   }, []);
 
   // Sync userDetail changes to localStorage
   useEffect(() => {
-    if (typeof window !== 'undefined' && userDetail) {
-      localStorage.setItem("user", JSON.stringify(userDetail));
+    if (userDetail) {
+      saveStoredUser(userDetail);
     }
   }, [userDetail]);
 
@@ -77,9 +72,7 @@ function Provider({ children }) {
             token: dbUser.token ?? userDetail.token ?? 50000,
           };
           setUserDetail(syncedUser);
-          if (typeof window !== "undefined") {
-            localStorage.setItem("user", JSON.stringify(syncedUser));
-          }
+          saveStoredUser(syncedUser);
         }
       } catch (error) {
         console.error("Error syncing user with Convex:", error);
@@ -91,14 +84,16 @@ function Provider({ children }) {
 
   // Redirect unauthenticated users to home
   useEffect(() => {
-    if (typeof window !== 'undefined' && !localStorage.getItem("user") && pathname !== '/') {
-      router.push('/')
+    if (!getStoredUser() && pathname !== "/") {
+      router.push("/");
     }
   }, [pathname, router]);
 
   const appTree = (
     <UserDetailContext.Provider value={{ userDetail, setUserDetail }}>
-      <MessageContext.Provider value={{ messages, setMessages }}>
+      <MessageContext.Provider
+        value={{ messages, setMessages, messagesWorkspaceId, setMessagesWorkspaceId }}
+      >
         <ActionContext.Provider value={{ action, setAction }}>
           <SidebarProvider defaultOpen={false}> 
             <NextThemesProvider

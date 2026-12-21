@@ -53,21 +53,21 @@ const WorkspaceHistory = () => {
         {workspaceList?.map((workspace, index) => (
           <div
             key={workspace._id || index}
-            className="group flex items-center gap-1 rounded-lg hover:bg-white/5 transition-all duration-200"
+            className="group flex items-center gap-1 rounded-lg hover:bg-sidebar-accent transition-all duration-200"
           >
             <Link
               href={"/workspace/" + workspace?._id}
               className="flex-1 min-w-0"
               onClick={toggleSidebar}
             >
-              <h2 className="text-sm text-gray-400 py-2 px-2 font-light hover:text-white cursor-pointer truncate">
+              <h2 className="text-sm text-muted-foreground py-2 px-2 font-light hover:text-sidebar-foreground cursor-pointer truncate">
                 {workspace?.messages?.[0]?.content || "Untitled chat"}
               </h2>
             </Link>
             <button
               onClick={(e) => handleDelete(e, workspace._id)}
               disabled={deletingId === workspace._id}
-              className="opacity-0 group-hover:opacity-100 p-1.5 rounded-md hover:bg-red-500/20 text-gray-500 hover:text-red-400 transition-all duration-200 shrink-0 cursor-pointer"
+              className="opacity-0 group-hover:opacity-100 p-1.5 rounded-md hover:bg-destructive/15 text-muted-foreground hover:text-destructive transition-all duration-200 shrink-0 cursor-pointer"
               title="Delete chat"
             >
               <Trash2
@@ -78,7 +78,7 @@ const WorkspaceHistory = () => {
           </div>
         ))}
         {workspaceList?.length === 0 && (
-          <p className="text-xs text-gray-500 mt-2 px-2">No chats yet</p>
+          <p className="text-xs text-muted-foreground mt-2 px-2">No chats yet</p>
         )}
       </div>
     </div>

@@ -1,17 +1,39 @@
 /**
- * AI Model Configuration — Hybrid (Google Gemini + OpenRouter Fallback)
+ * AI Model Configuration — Free-Tier Hybrid (Google Gemini Free Tier + OpenRouter :free)
  *
- * Strategy: Try Gemini models first, fall back to OpenRouter free routing.
+ * Strategy: Use Gemini free-tier with schema-constrained JSON for codegen,
+ * falling back across $0 OpenRouter :free models.
  * Return shape: { response: { text: () => string } }
  */
+import { parseGenerativeAiJson } from "../lib/aiCodeParser.js";
 
 const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
 const GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const CODE_GEN_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    projectTitle: { type: "STRING" },
+    explanation: { type: "STRING" },
+    files: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          path: { type: "STRING" },
+          code: { type: "STRING" },
+        },
+        required: ["path", "code"],
+      },
+    },
+  },
+  required: ["projectTitle", "explanation", "files"],
+};
+
 /**
- * Call Google Gemini API directly
+ * Call Google Gemini API directly (free tier)
  */
 async function callGeminiDirect(message, modelName, jsonMode = false) {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -20,14 +42,15 @@ async function callGeminiDirect(message, modelName, jsonMode = false) {
   const url = `${GEMINI_API_URL}/${modelName}:generateContent?key=${apiKey}`;
 
   const generationConfig = {
-    temperature: 0.7,
+    temperature: jsonMode ? 0.9 : 0.7,
     topP: 0.95,
     topK: 40,
-    maxOutputTokens: jsonMode ? 65536 : 8192,
+    maxOutputTokens: jsonMode ? (modelName.includes("gemma") ? 32768 : 65536) : 8192,
   };
 
   if (jsonMode && !modelName.includes("gemma")) {
     generationConfig.responseMimeType = "application/json";
+    generationConfig.responseSchema = CODE_GEN_RESPONSE_SCHEMA;
   }
 
   // Disable thinking overhead for Gemini 2.5 JSON codegen so output stays fast & complete
@@ -41,7 +64,7 @@ async function callGeminiDirect(message, modelName, jsonMode = false) {
   };
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 90000);
+  const timeoutId = setTimeout(() => controller.abort(), 45000);
 
   try {
     const res = await fetch(url, {
@@ -84,7 +107,7 @@ async function callGeminiDirect(message, modelName, jsonMode = false) {
 }
 
 /**
- * Call OpenRouter API (fallback)
+ * Call OpenRouter API ($0 free models fallback)
  */
 async function callOpenRouter(message, modelName, jsonMode = false) {
   const apiKey = process.env.OPENROUTER_API_KEY;
@@ -95,7 +118,7 @@ async function callOpenRouter(message, modelName, jsonMode = false) {
   const body = {
     model: modelName,
     messages: [{ role: "user", content: message }],
-    temperature: 0.7,
+    temperature: jsonMode ? 0.8 : 0.7,
     top_p: 0.95,
     max_tokens: jsonMode ? 16384 : 4096,
   };
@@ -104,12 +127,12 @@ async function callOpenRouter(message, modelName, jsonMode = false) {
     body.messages.unshift({
       role: "system",
       content:
-        "You must respond with valid JSON only. Do NOT include markdown code fences (```json or ```) or any extra text. Output ONLY raw JSON.",
+        "You must respond with valid JSON only. Do NOT include markdown code fences (```json or ```), <think> tags, or any extra text. Output ONLY raw JSON.",
     });
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 90000);
+  const timeoutId = setTimeout(() => controller.abort(), 45000);
 
   try {
     const res = await fetch(OPENROUTER_API_URL, {
@@ -150,17 +173,17 @@ async function callOpenRouter(message, modelName, jsonMode = false) {
   }
 }
 
-// Free-tier only models: Gemini Free Tier → OpenRouter :free models
+// Free-tier only models: Gemini Free Tier → OpenRouter $0 :free models
 const STRATEGIES = [
   { provider: "gemini", model: "gemini-2.5-flash" },
-  { provider: "gemini", model: "gemma-4-31b-it" },
   { provider: "openrouter", model: "openrouter/free" },
   { provider: "openrouter", model: "z-ai/glm-5.3:free" },
+  { provider: "gemini", model: "gemma-4-31b-it" },
   { provider: "openrouter", model: "nvidia/nemotron-3.5-lightning:free" },
 ];
 
 /**
- * Sends a message with automatic provider/model fallback and backoff.
+ * Sends a message with automatic free-model fallback and backoff.
  */
 async function sendWithRetry(message, jsonMode = false) {
   let lastError = null;
@@ -175,6 +198,10 @@ async function sendWithRetry(message, jsonMode = false) {
         if (text === null) continue;
       } else {
         text = await callOpenRouter(message, model, jsonMode);
+      }
+
+      if (jsonMode) {
+        parseGenerativeAiJson(text);
       }
 
       console.log(`[AiModel] ✅ Success with ${provider}/${model}`);
@@ -197,14 +224,14 @@ async function sendWithRetry(message, jsonMode = false) {
             err.message.includes("RESOURCE_EXHAUSTED")));
 
       if (isRateLimited) {
-        const delayMs = Math.min(1500 * Math.pow(2, i), 8000);
+        const delayMs = Math.min(1000 * Math.pow(2, i), 4000);
         console.warn(`[AiModel] ⏳ Rate limited, waiting ${delayMs / 1000}s before fallback...`);
         await sleep(delayMs);
       }
       continue;
     }
   }
-  throw lastError || new Error("All AI models failed. Please check your API keys and try again.");
+  throw lastError || new Error("All free AI models failed. Please try again.");
 }
 
 export const chatSession = {

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { UserDetailContext } from "@/context/UserDetailContext";
 import { toast } from "sonner";
 import SettingsDialog from "./SettingsDialog";
+import { clearStoredUser } from "@/lib/userStorage";
 
 const SideBarFooter = () => {
   const router = useRouter();
@@ -38,9 +39,7 @@ const SideBarFooter = () => {
     }
 
     if (option.name === "Sign Out") {
-      if (typeof window !== "undefined") {
-        localStorage.removeItem("user");
-      }
+      clearStoredUser();
       setUserDetail(null);
       router.push("/");
       toast.success("Signed out successfully");

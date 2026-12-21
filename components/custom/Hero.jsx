@@ -10,10 +10,11 @@ import { api } from "@/convex/_generated/api";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import uuid4 from "uuid4";
+import { saveStoredUser } from "@/lib/userStorage";
 
 const Hero = () => {
   const [userInput, setUserInput] = useState("");
-  const { setMessages } = useContext(MessageContext);
+  const { setMessages, setMessagesWorkspaceId } = useContext(MessageContext);
   const { userDetail, setUserDetail } = useContext(UserDetailContext);
   const [openDialog, setOpenDialog] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -46,9 +47,7 @@ const Hero = () => {
           token: 50000,
         };
         setUserDetail(currentUser);
-        if (typeof window !== "undefined") {
-          localStorage.setItem("user", JSON.stringify(currentUser));
-        }
+        saveStoredUser(currentUser);
       } catch (err) {
         console.warn("Guest auto-create:", err);
         setOpenDialog(true);
@@ -67,13 +66,13 @@ const Hero = () => {
         role: "user",
         content: trimmed,
       };
-      setMessages([msg]);
-
       const workspaceId = await CreateWorkspace({
         user: currentUser?._id,
         messages: [msg],
       });
 
+      setMessages([msg]);
+      setMessagesWorkspaceId(workspaceId);
       router.push("/workspace/" + workspaceId);
     } catch (error) {
       console.error("Failed to create workspace:", error);

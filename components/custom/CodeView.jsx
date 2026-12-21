@@ -1,5 +1,5 @@
 "use client";
-import React, { useContext, useEffect, useState, useMemo } from "react";
+import React, { useContext, useEffect, useState, useMemo, useRef } from "react";
 import {
   SandpackProvider,
   SandpackLayout,
@@ -14,70 +14,62 @@ import { useConvex, useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { useParams } from "next/navigation";
 import { Loader2Icon, Play, Code as CodeIcon, Eye, PanelLeftOpen } from "lucide-react";
-import { countToken } from "./ChatView";
+import { countToken } from "@/lib/utils";
+import { hasSavedAppCode, mergeSandpackFiles, sanitizeSandpackFiles } from "@/lib/sandpackFiles";
 import { UserDetailContext } from "@/context/UserDetailContext";
 import SandPackPreviewClient from "./SandPackPreviewClient";
 import { ActionContext } from "@/context/ActionContext";
 import { toast } from "sonner";
 import { useTheme } from "next-themes";
-
-function sanitizeSandpackFiles(rawFiles) {
-  if (!rawFiles || typeof rawFiles !== "object") {
-    return Lookup?.DEFAULT_FILE || {};
-  }
-
-  const clean = {};
-  for (const [key, val] of Object.entries(rawFiles)) {
-    if (!key || typeof key !== "string") continue;
-    let path = key.trim();
-    if (!path.startsWith("/")) {
-      path = "/" + path;
-    }
-
-    if (val === null || val === undefined) {
-      clean[path] = { code: "" };
-    } else if (typeof val === "string") {
-      clean[path] = { code: val };
-    } else if (typeof val === "object") {
-      clean[path] = {
-        code: typeof val.code === "string" ? val.code : String(val.code || ""),
-        ...(val.active ? { active: true } : {}),
-        ...(val.hidden ? { hidden: true } : {}),
-      };
-    }
-  }
-
-  // Fallback defaults if essential files are missing
-  if (!clean["/App.js"]) {
-    clean["/App.js"] = Lookup?.DEFAULT_FILE?.["/App.js"] || {
-      code: "export default function App() { return <div>App Loaded</div>; }",
-    };
-  }
-  if (!clean["/index.js"]) {
-    clean["/index.js"] = Lookup?.DEFAULT_FILE?.["/index.js"];
-  }
-
-  return clean;
-}
+import { normalizeFiles } from "@/lib/aiCodeParser";
 
 const CodeView = ({ showChat = true, onToggleChat }) => {
   const { userDetail, setUserDetail } = useContext(UserDetailContext);
   const [activeTab, setActiveTab] = useState("preview");
   const { id } = useParams();
   const [files, setFiles] = useState(Lookup?.DEFAULT_FILE);
-  const { messages } = useContext(MessageContext);
+  const { messages, messagesWorkspaceId } = useContext(MessageContext);
   const UpdateFiles = useMutation(api.workspace.UpdateFiles);
   const convex = useConvex();
   const [loading, setLoading] = useState(false);
+  const [workspaceFilesLoaded, setWorkspaceFilesLoaded] = useState(false);
+  const [hasWorkspaceAppCode, setHasWorkspaceAppCode] = useState(false);
   const UpdateTokens = useMutation(api.users.UpdateToken);
   const { action } = useContext(ActionContext);
   const [reloadKey, setReloadKey] = useState(0);
   const { resolvedTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
+  const lastGeneratedKeyRef = useRef("");
+  const inFlightCodeGenKeysRef = useRef(new Set());
+  const isGeneratingRef = useRef(false);
+  const pendingCodeGenRef = useRef(null);
+  const messagesRef = useRef(messages);
+  const [failedCodeGenKey, setFailedCodeGenKey] = useState("");
 
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  const latestUserRequest = useMemo(() => {
+    if (!Array.isArray(messages)) return null;
+
+    for (let index = messages.length - 1; index >= 0; index--) {
+      if (messages[index]?.role === "user") {
+        return { index, content: messages[index].content };
+      }
+    }
+
+    return null;
+  }, [messages]);
+  const latestUserRequestKey = latestUserRequest
+    ? `${id}:${latestUserRequest.index}:${latestUserRequest.content}`
+    : "";
+  const latestUserRequestKeyRef = useRef(latestUserRequestKey);
+  latestUserRequestKeyRef.current = latestUserRequestKey;
 
   const sanitizedFiles = useMemo(() => {
     return sanitizeSandpackFiles(files);
@@ -85,6 +77,11 @@ const CodeView = ({ showChat = true, onToggleChat }) => {
 
   useEffect(() => {
     if (id) {
+      lastGeneratedKeyRef.current = "";
+      clearTimeout(pendingCodeGenRef.current);
+      pendingCodeGenRef.current = null;
+      setWorkspaceFilesLoaded(false);
+      setHasWorkspaceAppCode(false);
       GetFiles();
     }
   }, [id]);
@@ -102,30 +99,91 @@ const CodeView = ({ showChat = true, onToggleChat }) => {
         workspaceId: id,
       });
       if (result?.fileData && Object.keys(result.fileData).length > 0) {
-        const mergedFiles = { ...Lookup.DEFAULT_FILE, ...result.fileData };
-        setFiles(sanitizeSandpackFiles(mergedFiles));
+        const normalizedFiles = normalizeFiles(result.fileData);
+        setHasWorkspaceAppCode(hasSavedAppCode(result.fileData));
+        setFiles(mergeSandpackFiles(normalizedFiles));
+      } else {
+        setHasWorkspaceAppCode(false);
+        setFiles(Lookup.DEFAULT_FILE);
       }
+      setWorkspaceFilesLoaded(true);
     } catch (err) {
       console.error("Error fetching workspace files:", err);
     } finally {
-      setLoading(false);
+      if (!isGeneratingRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    if (messages?.length > 0) {
-      const role = messages[messages.length - 1].role;
-      if (role === "user") {
-        const timer = setTimeout(() => GenerateAiCode(), 1000);
-        return () => clearTimeout(timer);
-      }
+    if (!Array.isArray(messages) || messages.length === 0) {
+      clearTimeout(pendingCodeGenRef.current);
+      pendingCodeGenRef.current = null;
+      return;
     }
-  }, [messages]);
+    if (messagesWorkspaceId !== id) {
+      clearTimeout(pendingCodeGenRef.current);
+      pendingCodeGenRef.current = null;
+      return;
+    }
 
-  const GenerateAiCode = async () => {
+    const lastMessage = messages[messages.length - 1];
+    const isUnfinishedRequest =
+      lastMessage?.role === "ai" &&
+      workspaceFilesLoaded &&
+      !hasWorkspaceAppCode;
+    if (
+      !id ||
+      (lastMessage?.role !== "user" && !isUnfinishedRequest) ||
+      !latestUserRequest ||
+      !latestUserRequestKey
+    ) {
+      return;
+    }
+    if (
+      lastGeneratedKeyRef.current === latestUserRequestKey ||
+      inFlightCodeGenKeysRef.current.has(latestUserRequestKey)
+    ) {
+      return;
+    }
+
+    clearTimeout(pendingCodeGenRef.current);
+    pendingCodeGenRef.current = setTimeout(() => {
+      pendingCodeGenRef.current = null;
+      if (
+        lastGeneratedKeyRef.current === latestUserRequestKey ||
+        inFlightCodeGenKeysRef.current.has(latestUserRequestKey)
+      ) {
+        return;
+      }
+      GenerateAiCode(messagesRef.current || [], latestUserRequestKey);
+    }, 1000);
+  }, [
+    messages,
+    id,
+    messagesWorkspaceId,
+    latestUserRequestKey,
+    workspaceFilesLoaded,
+    hasWorkspaceAppCode,
+  ]);
+
+  useEffect(() => {
+    return () => clearTimeout(pendingCodeGenRef.current);
+  }, []);
+
+  const GenerateAiCode = async (
+    requestMessages = messagesRef.current || [],
+    requestKey = ""
+  ) => {
+    if (requestKey && inFlightCodeGenKeysRef.current.has(requestKey)) return;
+    if (requestKey) inFlightCodeGenKeysRef.current.add(requestKey);
+
+    isGeneratingRef.current = true;
     setLoading(true);
+    let persisted = false;
     try {
-      const PROMPT = JSON.stringify(messages) + " " + Prompt.CODE_GEN_PROMPT;
+      const PROMPT = JSON.stringify(requestMessages) + " " + Prompt.CODE_GEN_PROMPT;
       const SERVER_URL = process.env.NEXT_PUBLIC_SERVER_URL || "";
       const result = await axios.post(
         `${SERVER_URL}/api/gen-ai-code`,
@@ -146,17 +204,20 @@ const CodeView = ({ showChat = true, onToggleChat }) => {
 
       if (aiResp?.files && Object.keys(aiResp.files).length > 0) {
         const cleanGenerated = sanitizeSandpackFiles(aiResp.files);
-        const mergedFiles = { ...Lookup.DEFAULT_FILE, ...cleanGenerated };
-        setFiles(mergedFiles);
+        setFiles(mergeSandpackFiles(cleanGenerated));
+        setHasWorkspaceAppCode(hasSavedAppCode(cleanGenerated));
 
         await UpdateFiles({
           workspaceId: id,
           files: cleanGenerated,
         });
+        persisted = true;
 
         setActiveTab("preview");
         setReloadKey((prev) => prev + 1);
         toast.success("App code generated and running successfully!");
+      } else {
+        toast.error("Code generation returned no files. Please retry.");
       }
 
       const token =
@@ -182,8 +243,31 @@ const CodeView = ({ showChat = true, onToggleChat }) => {
       const errMsg = error.response?.data?.error || error.message;
       toast.error("Code generation failed: " + (errMsg || "Unknown error"));
     } finally {
+      if (requestKey) {
+        inFlightCodeGenKeysRef.current.delete(requestKey);
+        if (persisted) {
+          lastGeneratedKeyRef.current = requestKey;
+          setFailedCodeGenKey((current) => current === requestKey ? "" : current);
+        } else if (latestUserRequestKeyRef.current === requestKey) {
+          setFailedCodeGenKey(requestKey);
+        }
+      }
+      isGeneratingRef.current = false;
       setLoading(false);
     }
+  };
+
+  const retryCodeGeneration = () => {
+    if (
+      !latestUserRequestKey ||
+      failedCodeGenKey !== latestUserRequestKey ||
+      inFlightCodeGenKeysRef.current.has(latestUserRequestKey)
+    ) {
+      return;
+    }
+
+    setFailedCodeGenKey("");
+    GenerateAiCode(messagesRef.current || [], latestUserRequestKey);
   };
 
   const handleRunRefresh = () => {
@@ -194,6 +278,9 @@ const CodeView = ({ showChat = true, onToggleChat }) => {
 
   // Prevent SSR hydration mismatch from dynamic client theme resolution
   const sandpackTheme = mounted && resolvedTheme === "light" ? "light" : "dark";
+  const hasTypeScriptApp = Boolean(
+    sanitizedFiles["/App.tsx"] && !sanitizedFiles["/App.js"]
+  );
 
   return (
     <div className="relative border border-border rounded-xl overflow-hidden bg-background shadow-xl">
@@ -241,6 +328,15 @@ const CodeView = ({ showChat = true, onToggleChat }) => {
 
         {/* Action Controls */}
         <div className="flex items-center gap-2">
+          {failedCodeGenKey === latestUserRequestKey && (
+            <button
+              type="button"
+              onClick={retryCodeGeneration}
+              className="rounded-lg border border-border bg-background px-3 py-1.5 text-xs sm:text-sm font-medium text-foreground hover:bg-accent"
+            >
+              Retry generation
+            </button>
+          )}
           <button
             onClick={handleRunRefresh}
             className="flex items-center gap-1.5 bg-emerald-600/10 hover:bg-emerald-600/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-all cursor-pointer active:scale-95"
@@ -262,7 +358,7 @@ const CodeView = ({ showChat = true, onToggleChat }) => {
           <SandpackProvider
             key={`${reloadKey}_${sandpackTheme}`}
             files={sanitizedFiles}
-            template="react"
+            template={hasTypeScriptApp ? "react-ts" : "react"}
             theme={sandpackTheme}
             customSetup={{
               dependencies: {
@@ -270,13 +366,16 @@ const CodeView = ({ showChat = true, onToggleChat }) => {
               },
             }}
             options={{
-              activeFile: "/App.js",
-              visibleFiles: ["/App.js", "/styles.css"],
+              activeFile: hasTypeScriptApp ? "/App.tsx" : "/App.js",
+              visibleFiles: [
+                hasTypeScriptApp ? "/App.tsx" : "/App.js",
+                "/styles.css",
+              ],
               externalResources: ["https://cdn.tailwindcss.com"],
             }}
           >
             <SandpackLayout className="!border-none !rounded-none">
-              {activeTab === "code" ? (
+              {activeTab === "code" && (
                 <>
                   <SandpackFileExplorer style={{ height: "78vh" }} />
                   <SandpackCodeEditor
@@ -286,9 +385,10 @@ const CodeView = ({ showChat = true, onToggleChat }) => {
                     wrapContent={true}
                   />
                 </>
-              ) : (
-                <SandPackPreviewClient />
               )}
+              <div className={activeTab === "preview" ? "w-full flex-1" : "hidden"}>
+                <SandPackPreviewClient />
+              </div>
             </SandpackLayout>
           </SandpackProvider>
         )}

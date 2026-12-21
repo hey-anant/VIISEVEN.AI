@@ -115,17 +115,6 @@ export const getUsers = query({
   },
 });
 
-// Get user by uid
-export const getUserByUid = query({
-  args: { uid: v.string() },
-  handler: async (ctx, args) => {
-    return await ctx.db
-      .query("users")
-      .withIndex("by_uid", (q) => q.eq("uid", args.uid))
-      .first();
-  },
-});
-
 export const UpdateToken = mutation({
   args: {
     token: v.number(),

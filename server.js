@@ -2,6 +2,11 @@ import express from "express";
 import cors from "cors";
 import { chatSession, GenAiCode } from "./configs/AiModel.js";
 import { normalizeFiles, parseGenerativeAiJson } from "./lib/aiCodeParser.js";
+import {
+  buildGitHubCallbackHtml,
+  exchangeGitHubCodeForUser,
+  pushFilesToGitHub,
+} from "./lib/github.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -9,218 +14,88 @@ const PORT = process.env.PORT || 5000;
 app.use(cors());
 app.use(express.json({ limit: "10mb" }));
 
-// ─── Health Check ───
-app.get("/health", (req, res) => {
-    res.json({ status: "OK", server: "VIISEVEN Node.js Backend API" });
+app.get("/health", (_req, res) => {
+  res.json({ status: "OK", server: "VIISEVEN Node.js Backend API" });
 });
 
-// ─── AI Chat Endpoint ───
 app.post("/api/ai-chat", async (req, res) => {
-    const { prompt } = req.body;
-    if (!prompt) {
-        return res.status(400).json({ error: "Prompt is required" });
-    }
+  const { prompt } = req.body;
+  if (!prompt) {
+    return res.status(400).json({ error: "Prompt is required" });
+  }
 
-    try {
-        console.log("[ai-chat] Sending prompt...", prompt.length, "chars");
-        const result = await chatSession.sendMessage(prompt);
-        const AIResp = result.response.text();
-        console.log("[ai-chat] Success! Response length:", AIResp.length);
-        return res.json({ result: AIResp });
-    } catch (e) {
-        console.error("[ai-chat] ERROR:", e.message);
-        return res.json({ error: e.message || "Failed to get AI response" });
-    }
+  try {
+    const result = await chatSession.sendMessage(prompt);
+    return res.json({ result: result.response.text() });
+  } catch (e) {
+    console.error("[ai-chat] ERROR:", e.message);
+    return res.json({ error: e.message || "Failed to get AI response" });
+  }
 });
 
-// ─── Code Generation Endpoint ───
 app.post("/api/gen-ai-code", async (req, res) => {
-    const { prompt } = req.body;
-    if (!prompt) {
-        return res.status(400).json({ error: "Prompt is required" });
+  const { prompt } = req.body;
+  if (!prompt) {
+    return res.status(400).json({ error: "Prompt is required" });
+  }
+
+  try {
+    const result = await GenAiCode.sendMessage(prompt);
+    const parsed = parseGenerativeAiJson(result.response.text());
+
+    if (parsed.files || parsed.generatedFiles) {
+      parsed.files = normalizeFiles(parsed.files, parsed.generatedFiles);
     }
 
-    try {
-        console.log("[gen-ai-code] Generating code...");
-        const result = await GenAiCode.sendMessage(prompt);
-        const resp = result.response.text();
-        console.log("[gen-ai-code] Raw response length:", resp?.length);
-        const parsed = parseGenerativeAiJson(resp);
-
-        if (parsed.files || parsed.generatedFiles) {
-            parsed.files = normalizeFiles(parsed.files, parsed.generatedFiles);
-        }
-
-        console.log("[gen-ai-code] Files generated:", Object.keys(parsed.files || {}));
-        return res.json(parsed);
-    } catch (e) {
-        console.error("[gen-ai-code] ERROR:", e.message);
-        return res.json({ error: e.message || "Failed to generate AI code" });
-    }
+    return res.json(parsed);
+  } catch (e) {
+    console.error("[gen-ai-code] ERROR:", e.message);
+    return res.json({ error: e.message || "Failed to generate AI code" });
+  }
 });
 
-// ─── GitHub OAuth token exchange ───
 app.post("/api/auth/github", async (req, res) => {
-    try {
-        const { code } = req.body;
-        if (!code) {
-            return res.status(400).json({ error: "Authorization code is required" });
-        }
-
-        const clientId = process.env.NEXT_PUBLIC_GITHUB_CLIENT_ID || process.env.GITHUB_CLIENT_ID;
-        const clientSecret = process.env.GITHUB_CLIENT_SECRET;
-        if (!clientId || !clientSecret) {
-            return res.status(500).json({ error: "GitHub OAuth not configured on server" });
-        }
-
-        // Exchange code for access token
-        const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "Accept": "application/json" },
-            body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, code }),
-        });
-        const tokenData = await tokenResponse.json();
-        if (tokenData.error) {
-            return res.status(400).json({ error: tokenData.error_description || tokenData.error });
-        }
-
-        // Get user info
-        const userRes = await fetch("https://api.github.com/user", {
-            headers: { "Authorization": `Bearer ${tokenData.access_token}`, "Accept": "application/vnd.github.v3+json" },
-        });
-        const userData = await userRes.json();
-
-        // Get email
-        let email = userData.email;
-        if (!email) {
-            const emailRes = await fetch("https://api.github.com/user/emails", {
-                headers: { "Authorization": `Bearer ${tokenData.access_token}`, "Accept": "application/vnd.github.v3+json" },
-            });
-            if (emailRes.ok) {
-                const emails = await emailRes.json();
-                email = (emails.find(e => e.primary) || emails[0])?.email;
-            }
-        }
-
-        return res.json({
-            user: {
-                name: userData.name || userData.login,
-                email: email || `${userData.login}@github.com`,
-                picture: userData.avatar_url,
-                githubUsername: userData.login,
-                githubAccessToken: tokenData.access_token,
-            },
-        });
-    } catch (error) {
-        console.error("GitHub auth error:", error);
-        return res.status(500).json({ error: "Authentication failed" });
+  try {
+    const { code } = req.body;
+    if (!code) {
+      return res.status(400).json({ error: "Authorization code is required" });
     }
+
+    const user = await exchangeGitHubCodeForUser(code);
+    return res.json({ user });
+  } catch (error) {
+    console.error("GitHub auth error:", error);
+    return res.status(error.status || 500).json({ error: error.message || "Authentication failed" });
+  }
 });
 
-// ─── GitHub OAuth callback (popup handler) ───
 app.get("/api/auth/github/callback", (req, res) => {
-    const { code, error } = req.query;
-    const html = `<!DOCTYPE html><html><head><title>GitHub Auth</title></head>
-    <body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;background:#0d1117;color:white;">
-    <p>Authenticating...</p>
-    <script>
-    if(window.opener){window.opener.postMessage({type:'github-oauth-callback',code:${code ? `'${code}'` : 'null'},error:${error ? `'${error}'` : 'null'}},window.location.origin);window.close();}
-    else{document.body.innerHTML='<p>Done. You can close this window.</p>';}
-    </script></body></html>`;
-    res.setHeader("Content-Type", "text/html");
-    res.send(html);
+  const { code, error, state } = req.query;
+  res.setHeader("Content-Type", "text/html");
+  res.send(buildGitHubCallbackHtml(code, error, state));
 });
 
-// ─── GitHub Push ───
 app.post("/api/github/push", async (req, res) => {
-    try {
-        const { repoName, files, accessToken, isPrivate, description } = req.body;
-        if (!accessToken || !repoName || !files) {
-            return res.status(400).json({ error: "Missing required fields" });
-        }
-
-        const headers = {
-            "Authorization": `Bearer ${accessToken}`,
-            "Accept": "application/vnd.github.v3+json",
-            "Content-Type": "application/json",
-            "User-Agent": "VIISEVEN-AI-App",
-        };
-
-        // Get user
-        const userRes = await fetch("https://api.github.com/user", { headers });
-        const user = await userRes.json();
-        if (!user.login) return res.status(401).json({ error: "Invalid GitHub token" });
-
-        const repoFullName = `${user.login}/${repoName}`;
-
-        // Create repo if needed
-        const checkRepo = await fetch(`https://api.github.com/repos/${repoFullName}`, { headers });
-        if (checkRepo.status === 404) {
-            const createRes = await fetch("https://api.github.com/user/repos", {
-                method: "POST", headers,
-                body: JSON.stringify({ name: repoName, private: !!isPrivate, description: description || "Created with VIISEVEN.AI", auto_init: true }),
-            });
-            if (!createRes.ok && createRes.status !== 422) {
-                const err = await createRes.json();
-                return res.status(400).json({ error: `Repo creation failed: ${err.message}` });
-            }
-            await new Promise(r => setTimeout(r, 2000));
-        }
-
-        // Get base SHA
-        let branch = "main", baseSha = null;
-        let refRes = await fetch(`https://api.github.com/repos/${repoFullName}/git/ref/heads/main`, { headers });
-        if (!refRes.ok) {
-            refRes = await fetch(`https://api.github.com/repos/${repoFullName}/git/ref/heads/master`, { headers });
-            if (refRes.ok) branch = "master";
-        }
-        if (refRes.ok) baseSha = (await refRes.json()).object.sha;
-
-        // Create blobs
-        const tree = [];
-        for (const [filePath, fileData] of Object.entries(files)) {
-            const content = typeof fileData === "string" ? fileData : fileData?.code || "";
-            const cleanPath = filePath.startsWith("/") ? filePath.slice(1) : filePath;
-            const blobRes = await fetch(`https://api.github.com/repos/${repoFullName}/git/blobs`, {
-                method: "POST", headers, body: JSON.stringify({ content, encoding: "utf-8" }),
-            });
-            if (blobRes.ok) {
-                tree.push({ path: cleanPath, mode: "100644", type: "blob", sha: (await blobRes.json()).sha });
-            }
-        }
-        if (!tree.length) return res.status(400).json({ error: "No files to push" });
-
-        // Create tree
-        const treePayload = { tree };
-        if (baseSha) treePayload.base_tree = baseSha;
-        const treeRes = await fetch(`https://api.github.com/repos/${repoFullName}/git/trees`, {
-            method: "POST", headers, body: JSON.stringify(treePayload),
-        });
-        if (!treeRes.ok) return res.status(400).json({ error: `Tree error: ${(await treeRes.json()).message}` });
-        const treeData = await treeRes.json();
-
-        // Create commit
-        const commitPayload = { message: "Update from VIISEVEN.AI 🚀", tree: treeData.sha };
-        if (baseSha) commitPayload.parents = [baseSha];
-        const commitRes = await fetch(`https://api.github.com/repos/${repoFullName}/git/commits`, {
-            method: "POST", headers, body: JSON.stringify(commitPayload),
-        });
-        if (!commitRes.ok) return res.status(400).json({ error: `Commit error: ${(await commitRes.json()).message}` });
-        const commitData = await commitRes.json();
-
-        // Update ref
-        await fetch(`https://api.github.com/repos/${repoFullName}/git/refs/heads/${branch}`, {
-            method: "PATCH", headers, body: JSON.stringify({ sha: commitData.sha, force: true }),
-        });
-
-        return res.json({ success: true, repoUrl: `https://github.com/${repoFullName}`, commitSha: commitData.sha });
-    } catch (error) {
-        console.error("GitHub push error:", error);
-        return res.status(500).json({ error: error.message || "Push failed" });
+  try {
+    const { repoName, files, accessToken, isPrivate, description } = req.body;
+    if (!accessToken || !repoName || !files) {
+      return res.status(400).json({ error: "Missing required fields" });
     }
+
+    const result = await pushFilesToGitHub({
+      repoName,
+      files,
+      accessToken,
+      isPrivate,
+      description,
+    });
+    return res.json(result);
+  } catch (error) {
+    console.error("GitHub push error:", error);
+    return res.status(error.status || 500).json({ error: error.message || "Push failed" });
+  }
 });
 
 app.listen(PORT, () => {
-    console.log(`🚀 VIISEVEN Backend Server running at http://localhost:${PORT}`);
-    console.log(`   Health check: http://localhost:${PORT}/health`);
+  console.log(`VIISEVEN Backend Server running at http://localhost:${PORT}`);
 });
